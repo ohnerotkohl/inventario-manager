@@ -52,7 +52,7 @@ const POSTERS_ORDER: { [serie: string]: string[] } = {
   ],
   "Bauhaus": [
     "01 Orange chair", "02 Blue sky chair", "03 Blue sky building", "04 Blue building",
-    "05 Orange house", "06 Yellow house", "07 Blue Orange House", "08 Black chair", "09 Bowie BH",
+    "05 Orange house", "06 Yellow house", "07 Blue Orange House", "08 Black chair", "09 Bowie BH", "10 Turbo Mate",
   ],
   "Berlin Prints": [
     "Berlin Döner", "Mauerpark Flower", "Wie Geht's? - Mauerpark",
