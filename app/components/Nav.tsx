@@ -174,6 +174,8 @@ export default function Nav() {
     ...(soloEstudio ? [{ href: "/etiquetas", label: t.labels, Icon: EtiquetaIcon }] : []),
     // Pedidos de Shopify para imprimir: solo Marcello
     ...(user.perfil === "marcello" ? [{ href: "/pedidos", label: t.ordersTitle, Icon: PedidosIcon }] : []),
+    // Resumen del año con todos los mercados (Marcello y Nuria): solo Marcello
+    ...(user.perfil === "marcello" ? [{ href: "/resumen-anual", label: t.yearSummary, Icon: StatsIcon }] : []),
     { href: "/admin", label: t.team, Icon: AdminIcon },
     { href: "/novedades", label: t.news, Icon: NovedadesIcon },
     { href: "/guia", label: t.guide, Icon: GuiaIcon },
