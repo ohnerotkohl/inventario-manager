@@ -17,7 +17,9 @@ interface Mercado { id: string; nombre: string; perfil: string | null }
 interface BalRow { fecha: string; mercado_nombre: string; total_ventas: number; total_gastos: number; neto: number }
 interface HistRow { fecha: string; evento: string; total: number }
 interface SesRow { id: string; fecha: string; mercado_id: string }
-interface VentaRow { sesion_id: string; talla: string; cantidad: number; posters: { nombre: string } | null }
+interface SerieRef { nombre: string; color: string }
+interface VentaRow { sesion_id: string; talla: string; cantidad: number; posters: { nombre: string; series: SerieRef | null } | null }
+interface PosterRow { nombre: string; activo: boolean; series: SerieRef | null }
 
 interface Fila {
   ventas: number;
@@ -60,24 +62,28 @@ export default function ResumenAnualPage() {
   const [historicos, setHistoricos] = useState<HistRow[]>([]);
   const [sesiones, setSesiones] = useState<SesRow[]>([]);
   const [ventas, setVentas] = useState<VentaRow[]>([]);
+  const [catalogo, setCatalogo] = useState<PosterRow[]>([]);
+  const [verTodos, setVerTodos] = useState(false);
   const [anio, setAnio] = useState<string>(String(new Date().getFullYear()));
 
   useEffect(() => {
     if (!user) return;
     if (user.perfil !== "marcello") { router.replace("/"); return; }
     (async () => {
-      const [mRes, bal, hist, ses, ven] = await Promise.all([
+      const [mRes, bal, hist, ses, ven, pRes] = await Promise.all([
         supabase.from("mercados").select("id, nombre, perfil"),
         fetchAllRows<BalRow>(() => supabase.from("balances").select("fecha, mercado_nombre, total_ventas, total_gastos, neto")),
         fetchAllRows<HistRow>(() => supabase.from("ingresos_historicos").select("fecha, evento, total")),
         fetchAllRows<SesRow>(() => supabase.from("sesiones").select("id, fecha, mercado_id")),
-        fetchAllRows<VentaRow>(() => supabase.from("ventas").select("sesion_id, talla, cantidad, posters(nombre)")),
+        fetchAllRows<VentaRow>(() => supabase.from("ventas").select("sesion_id, talla, cantidad, posters(nombre, series(nombre, color))")),
+        supabase.from("posters").select("nombre, activo, series(nombre, color)"),
       ]);
       setMercados((mRes.data as Mercado[]) || []);
       setBalances(bal);
       setHistoricos(hist);
       setSesiones(ses);
       setVentas(ven);
+      setCatalogo((pRes.data as unknown as PosterRow[]) || []);
       setLoading(false);
     })();
   }, [user, router]);
@@ -127,7 +133,10 @@ export default function ResumenAnualPage() {
   }
 
   const sesionPorId = new Map(sesiones.filter((s) => delAnio(s.fecha)).map((s) => [s.id, s]));
-  const porPoster = new Map<string, { a4: number; a3: number }>();
+  const porPoster = new Map<string, { a4: number; a3: number; serie: string; color: string }>();
+  const porSerie = new Map<string, { total: number; color: string }>();
+  // Pósters vendidos de cada diseño en cada mercado (para el más vendido de cada mercado)
+  const posterMercado = new Map<string, Map<string, number>>();
   const diasSinDinero = new Set<string>();
   for (const s of sesionPorId.values()) {
     const nombre = nombreMercado.get(s.mercado_id) || "—";
@@ -143,17 +152,41 @@ export default function ResumenAnualPage() {
     const talla = v.talla === "A3" ? "a3" : "a4";
     for (const f of [total, fila(porMercado, nombre), fila(porMes, s.fecha.slice(0, 7))]) f[talla] += q;
     const p = v.posters?.nombre || "—";
-    if (!porPoster.has(p)) porPoster.set(p, { a4: 0, a3: 0 });
+    const serie = v.posters?.series?.nombre || "—";
+    const color = v.posters?.series?.color || "#6B7280";
+    if (!porPoster.has(p)) porPoster.set(p, { a4: 0, a3: 0, serie, color });
     porPoster.get(p)![talla] += q;
+    if (!porSerie.has(serie)) porSerie.set(serie, { total: 0, color });
+    porSerie.get(serie)!.total += q;
+    if (!posterMercado.has(nombre)) posterMercado.set(nombre, new Map());
+    const pm = posterMercado.get(nombre)!;
+    pm.set(p, (pm.get(p) || 0) + q);
   }
 
   const mercadosOrd = [...porMercado.entries()].sort((a, b) => b[1].ventas - a[1].ventas);
   const mesesOrd = [...porMes.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   const maxMes = Math.max(1, ...mesesOrd.map(([, f]) => f.ventas));
-  const topPosters = [...porPoster.entries()]
+  // Ranking de diseños: de más a menos vendido
+  const ranking = [...porPoster.entries()]
     .map(([nombre, p]) => ({ nombre, ...p, total: p.a4 + p.a3 }))
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 10);
+    .sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre));
+  const rankingVisible = verTodos ? ranking : ranking.slice(0, 10);
+  // Los que menos se movieron (con alguna venta), de menos a más
+  const menosVendidos = [...ranking].reverse().slice(0, 10);
+  // Diseños activos sin ninguna venta en el año
+  const sinVentas = catalogo
+    .filter((p) => p.activo && !porPoster.has(p.nombre))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const series = [...porSerie.entries()].sort((a, b) => b[1].total - a[1].total);
+  const maxSerie = Math.max(1, ...series.map(([, x]) => x.total));
+  const topPorMercado = mercadosOrd
+    .map(([nombre]) => {
+      const pm = posterMercado.get(nombre);
+      if (!pm) return null;
+      const [poster, total] = [...pm.entries()].sort((a, b) => b[1] - a[1])[0];
+      return { mercado: nombre, poster, total };
+    })
+    .filter((x): x is { mercado: string; poster: string; total: number } => !!x);
 
   const todasFechas = [...total.dias].map((d) => d.split("|")[1]).sort();
   const primera = todasFechas[0];
@@ -275,25 +308,114 @@ export default function ResumenAnualPage() {
             ))}
           </div>
 
-          {/* Pósters más vendidos del año */}
-          {topPosters.length > 0 && (
-            <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden">
-              <p className="text-xs font-bold uppercase tracking-wider text-gray-500 px-4 pt-4 pb-2">Los 10 pósters más vendidos</p>
-              {topPosters.map((p, i) => (
-                <div key={p.nombre} className={`flex justify-between items-center px-4 py-2.5 ${i < topPosters.length - 1 ? "border-b border-gray-100" : ""}`}>
-                  <p className="text-sm text-gray-800 min-w-0 truncate">
-                    <span className="text-gray-400 mr-2">{i + 1}.</span>{p.nombre}
-                  </p>
-                  <p className="text-sm shrink-0 ml-2">
-                    <span className="font-semibold text-gray-900">{p.total}</span>
-                    <span className="text-[11px] text-gray-400 ml-1.5">{p.a4} A4 · {p.a3} A3</span>
-                  </p>
+          {/* Diseños: cuál se movió más y cuál menos */}
+          {ranking.length > 0 && (
+            <>
+              <p className="text-xs font-bold uppercase tracking-wider text-gray-500 pt-2">Diseños</p>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="bg-white border border-gray-200 rounded-2xl p-4">
+                  <p className="text-xs text-gray-500">Diseños vendidos</p>
+                  <p className="text-xl font-bold text-gray-900">{ranking.length}</p>
                 </div>
-              ))}
-            </div>
+                <div className="bg-white border border-gray-200 rounded-2xl p-4">
+                  <p className="text-xs text-gray-500">Activos sin ninguna venta</p>
+                  <p className="text-xl font-bold text-gray-900">{sinVentas.length}</p>
+                </div>
+              </div>
+
+              {/* Ranking completo */}
+              <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden">
+                <p className="text-xs font-bold uppercase tracking-wider text-gray-500 px-4 pt-4 pb-2">Los más vendidos</p>
+                {rankingVisible.map((p, i) => (
+                  <FilaPoster key={p.nombre} pos={i + 1} p={p} ultima={i === rankingVisible.length - 1} />
+                ))}
+                {ranking.length > 10 && (
+                  <button onClick={() => setVerTodos(!verTodos)} className="w-full text-xs font-medium text-gray-500 py-3 border-t border-gray-100">
+                    {verTodos ? "Ver solo los 10 primeros" : `Ver todos (${ranking.length})`}
+                  </button>
+                )}
+              </div>
+
+              {/* Los que menos se movieron */}
+              <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden">
+                <p className="text-xs font-bold uppercase tracking-wider text-gray-500 px-4 pt-4 pb-2">Los que menos se movieron</p>
+                {menosVendidos.map((p, i) => (
+                  <FilaPoster key={p.nombre} pos={ranking.length - i} p={p} ultima={i === menosVendidos.length - 1} />
+                ))}
+              </div>
+
+              {/* Sin ninguna venta */}
+              {sinVentas.length > 0 && (
+                <div className="bg-white border border-gray-200 rounded-2xl p-4 space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Activos sin ninguna venta en {anio}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {sinVentas.map((p) => (
+                      <span key={p.nombre} className="text-xs text-gray-700 bg-gray-100 rounded-full px-2.5 py-1 flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: p.series?.color || "#6B7280" }} />
+                        {p.nombre}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Por serie */}
+              <div className="bg-white border border-gray-200 rounded-2xl p-4 space-y-3">
+                <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Por serie</p>
+                {series.map(([nombre, x]) => (
+                  <div key={nombre}>
+                    <div className="flex justify-between items-baseline mb-1">
+                      <span className="text-sm text-gray-700 flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: x.color }} />
+                        {nombre}
+                      </span>
+                      <span className="text-sm font-semibold text-gray-900">
+                        {x.total} <span className="text-[11px] font-normal text-gray-400">({Math.round((x.total / Math.max(1, posters(total))) * 100)}%)</span>
+                      </span>
+                    </div>
+                    <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+                      <div className="h-full rounded-full" style={{ width: `${Math.round((x.total / maxSerie) * 100)}%`, background: x.color }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* El más vendido de cada mercado */}
+              {topPorMercado.length > 0 && (
+                <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden">
+                  <p className="text-xs font-bold uppercase tracking-wider text-gray-500 px-4 pt-4 pb-2">El más vendido en cada mercado</p>
+                  {topPorMercado.map((x, i) => (
+                    <div key={x.mercado} className={`flex justify-between items-center px-4 py-2.5 gap-2 ${i < topPorMercado.length - 1 ? "border-b border-gray-100" : ""}`}>
+                      <div className="min-w-0">
+                        <p className="text-xs text-gray-400">{x.mercado}</p>
+                        <p className="text-sm text-gray-800 truncate">{x.poster}</p>
+                      </div>
+                      <p className="text-sm font-semibold text-gray-900 shrink-0">{x.total}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </>
       )}
+    </div>
+  );
+}
+
+// Una fila del ranking de diseños: puesto, nombre con el color de su serie y A4 / A3
+function FilaPoster({ pos, p, ultima }: { pos: number; p: { nombre: string; color: string; total: number; a4: number; a3: number }; ultima: boolean }) {
+  return (
+    <div className={`flex justify-between items-center px-4 py-2.5 ${ultima ? "" : "border-b border-gray-100"}`}>
+      <p className="text-sm text-gray-800 min-w-0 truncate flex items-center">
+        <span className="text-gray-400 mr-2 w-6 shrink-0 text-right">{pos}.</span>
+        <span className="w-2 h-2 rounded-full shrink-0 mr-2" style={{ background: p.color }} />
+        <span className="truncate">{p.nombre}</span>
+      </p>
+      <p className="text-sm shrink-0 ml-2">
+        <span className="font-semibold text-gray-900">{p.total}</span>
+        <span className="text-[11px] text-gray-400 ml-1.5">{p.a4} A4 · {p.a3} A3</span>
+      </p>
     </div>
   );
 }
